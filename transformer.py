@@ -69,7 +69,7 @@ class FeedForwardLayer(nn.Module):
 
 
 class Transformer(nn.Module):
-    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8, max_len=5000):
         super(Transformer, self).__init__()
         self.dk = hidden_dim
         self.sqrt_hidden = np.sqrt(hidden_dim)
@@ -78,6 +78,7 @@ class Transformer(nn.Module):
         self.heads = heads
         self.n_encoder_layers = 6
         self.n_decoder_layers = 6
+        self.max_len=max_len
         self.output_size = self.heads * self.d_model * self.n_decoder_layers
 
         self.encoders = nn.ModuleList([Encoder(self.hidden_dim,self.d_model,self.heads) for i in range(self.n_encoder_layers)])
@@ -86,13 +87,12 @@ class Transformer(nn.Module):
         self.softmax = nn.Softmax()
 
     def prepareInputEmbedding(self, inputs):
-        input_positions = torch.linspace(0, inputs.size, inputs.size,dtype=int)
-        evens_inds = torch.where(input_positions%2==0)[0]
-        evens = input_positions[~evens_inds] * torch.nan
-        odds = input_positions[evens_inds] * torch.nan
-        input_embedding = (self.sqrt_hidden * inputs) + \
-            torch.nan_to_num(PEsin(evens)) + torch.nan_to_num(PEcos(odds))
-        return input_embedding
+        pos = torch.arange(self.max_len).unsqueeze(1)
+        freq = self.d_model/2
+        pe = torch.zeros((self.max_len,freq))
+        pe[:,0::2] = PEsin(pos[::2],freq)
+        pe[1:,1::2] = PEcos(pos[1::2],freq)
+        return inputs + pe
 
     def forward(self, inputs, outputs):
         input_embedding = self.prepareInputEmbedding(inputs)
@@ -157,12 +157,9 @@ class Decoder(nn.Module):
         return self.OutLayerNorm(feed_forward_input + feed_forward)
 
 
-def PEsin(x, d_model=512): #2i
-     # read in?
-    i = torch.where(x != torch.nan)[0]
-    return torch.sin(x/torch.pow(10000.0, 2*i/d_model))
+def PEsin(pos, dims, d_model=512): #2i
+    return torch.sin(pos/torch.pow(10000.0, 2*dims/d_model))
 
 
-def PEcos(x, d_model=512): # 2i+1
-    i = torch.where(x != torch.nan)[0]
-    return torch.cos(x/torch.pow(10000.0, 2*i/d_model))
+def PEcos(pos, dims, d_model=512): # 2i+1
+    return torch.cos(pos/torch.pow(10000.0, 2*dims/d_model))
