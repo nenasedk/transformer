@@ -10,30 +10,29 @@ from torch.utils.data import TensorDataset, DataLoader, RandomSampler
 
 
 class MultiHeadAttention(nn.Module):
-    def __init__(self, hidden_dim = 64, model_size=512, heads=8, mask = None):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
         super(MultiHeadAttention, self).__init__()
         self.dk = hidden_dim
         self.d_model = model_size
         self.hidden_dim = hidden_dim
         self.heads = heads #h
         self.output_size = self.hidden_dim * self.d_model * self.heads
-        self.mask = mask
 
         layers = [self.create_single_layer() for i in range(self.heads)]
         queries = nn.ModuleList([q[0] for q in layers])
         keys = nn.ModuleList([k[1] for k in layers])
         values = nn.ModuleList([v[2] for v in layers])
-        self.layers = [queries, keys, values]
+        self.layers = nn.ModuleList([queries, keys, values])
         self.norm_factor = np.sqrt(self.dk)
         self.output_layer = nn.Linear(self.d_model, self.output_size)
         self.softmax = nn.Softmax(2)
 
-    def SDPAttention(self, q, k, v):
-        if self.mask is not None:
+    def SDPAttention(self, q, k, v, mask):
+        if mask is None:
             return self.softmax((q @ torch.swapaxes(k, 1, 2))/self.norm_factor) @ v
         else:
             scores = (q @ torch.swapaxes(k, 1, 2))/self.norm_factor
-            scores.masked_fill(~self.mask, float('-inf'))
+            scores = scores.masked_fill(~mask, float('-inf'))
             return self.softmax(scores) @ v
 
     def create_single_layer(self):
@@ -42,12 +41,14 @@ class MultiHeadAttention(nn.Module):
         value_nn = nn.Linear(self.d_model,self.dk)
         return query_nn, key_nn, value_nn
 
-    def forward(self, query, key, value):
+    def forward(self, query, key, value, mask=None):
         attention_layers = []
         for i in range(self.heads):
-            attention_layers.append([self.layers[0][i](query),
-                                    self.layers[1][i](key),
-                                    self.layers[2][i](value)])
+            attention_layers.append(self.SPDAttention(
+                self.layers[0][i](query),
+                self.layers[1][i](key),
+                self.layers[2][i](value),
+                mask))
         concatenated = torch.concat(attention_layers, dim=2)
         return self.output_layer(concatenated)
 
@@ -102,12 +103,11 @@ class Transformer(nn.Module):
 
         T = 4
         mask = torch.tril(torch.ones(T, T, dtype=torch.bool))   # True = allowed
+        for i in range(self.n_encoder_layers):
+            encoder_outputs.append(self.encoders[i](input_embedding))
 
-        for i in range(1,self.n_encoder_layers):
-            encoder_outputs.append(input_embedding)
-
-        for i in range(1,self.n_decoder_layers):
-            prev_dec.append(self.decoders[i-1].forward(prev_dec[i], encoder_outputs[-1]))
+        for i in range(1,self.n_decoder_layers+1):
+            prev_dec.append(self.decoders[i-1].forward(prev_dec[i-1], encoder_outputs[-1], mask))
 
         return self.softmax(self.output_layer(prev_dec[-1]))
 
@@ -147,9 +147,9 @@ class Decoder(nn.Module):
         self.ResLayerNorm = nn.LayerNorm(self.d_model)
         self.OutLayerNorm = nn.LayerNorm(self.d_model)
 
-    def forward(self, output_embedding, transformed_input):
+    def forward(self, output_embedding, transformed_input, mask):
         query = key = value = output_embedding
-        layer = self.MHALayer.forward(query, key, value)
+        layer = self.MHALayer.forward(query, key, value, mask)
         residual_input = self.IntLayerNorm(layer + output_embedding)
         residual_layer = self.ResidualLayer.forward(residual_input, transformed_input, transformed_input)
         feed_forward_input = self.ResLayerNorm(residual_layer + residual_input)
