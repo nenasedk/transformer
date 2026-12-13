@@ -10,13 +10,14 @@ from torch.utils.data import TensorDataset, DataLoader, RandomSampler
 
 
 class MultiHeadAttention(nn.Module):
-    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8, mask = None):
         super(MultiHeadAttention, self).__init__()
         self.dk = hidden_dim
         self.d_model = model_size
         self.hidden_dim = hidden_dim
         self.heads = heads #h
         self.output_size = self.hidden_dim * self.d_model * self.heads
+        self.mask = mask
 
         layers = [self.create_single_layer() for i in range(self.heads)]
         queries = nn.ModuleList([q[0] for q in layers])
@@ -28,7 +29,12 @@ class MultiHeadAttention(nn.Module):
         self.softmax = nn.Softmax(2)
 
     def SDPAttention(self, q, k, v):
-        return self.softmax((q @ torch.swapaxes(k, 1, 2))/self.norm_factor) @ v
+        if self.mask is not None:
+            return self.softmax((q @ torch.swapaxes(k, 1, 2))/self.norm_factor) @ v
+        else:
+            scores = (q @ torch.swapaxes(k, 1, 2))/self.norm_factor
+            scores.masked_fill(~self.mask, float('-inf'))
+            return self.softmax(scores) @ v
 
     def create_single_layer(self):
         query_nn = nn.Linear(self.d_model,self.dk)
@@ -93,6 +99,9 @@ class Transformer(nn.Module):
         output_embedding = self.prepareInputEmbedding(outputs)
         encoder_outputs = [input_embedding]
         prev_dec = [output_embedding]
+
+        T = 4
+        mask = torch.tril(torch.ones(T, T, dtype=torch.bool))   # True = allowed
 
         for i in range(1,self.n_encoder_layers):
             encoder_outputs.append(input_embedding)
