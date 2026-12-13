@@ -10,122 +10,135 @@ from torch.utils.data import TensorDataset, DataLoader, RandomSampler
 
 
 class MultiHeadAttention(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
         super(MultiHeadAttention, self).__init__()
-        self.dk = torch.dim(self.key)
-        self.d_model = 512
-        self.hidden_dim = 64
-        self.n_layers = 8 #h, sqrt(d_model)
-        self.output_size = self.n_layers * self.hidden_dim * self.n_layers
+        self.dk = hidden_dim
+        self.d_model = model_size
+        self.hidden_dim = hidden_dim
+        self.heads = heads #h
+        self.output_size = self.heads * self.d_model * self.heads
 
-    def layer(self):
-        query_nn = nn.Linear(self.query,self.hidden_dim)
-        key_nn = nn.Linear(self.key,self.hidden_dim)
-        value_nn = nn.Linear(self.value,self.hidden_dim)
-        return query_nn, key_nn, value_nn
+        self.query_nn = nn.Linear(self.d_model,self.dk)
+        self.key_nn = nn.Linear(self.d_model,self.dk)
+        self.value_nn = nn.Linear(self.d_model,self.dk)
+        self.layer = [self.query_nn,self. key_nn, self.value_nn]
+        self.norm_factor = torch.sqrt(self.dk)
+        self.output_layer = nn.Linear(self.concatenated, self.output_size)
 
     def SDPAttention(self, q, k, v):
-        return nn.Softmax(torch.dot(q, k.T)/self.n_layers) * v # self.n_layers = sqrt(d_k)
+        return nn.Softmax(torch.dot(q, k.T)/self.norm_factor) * v # self.heads = sqrt(d_k)
 
-    def single_layer(self, layers):
-        l = self.layer()
-        return self.SDPAttention(l[0], l[1], l[2])
+    def single_layer(self, q, k, v):
+        return self.SDPAttention(self.layer[0](q), self.layer[1](k), self.layer[2](v))
 
     def forward(self, query, key, value):
-        xs = torch.zeros(self.n_layers, self.value.shape) # TODO check shape
-        attention_layers = torch.map(self.single_layer, xs)
+        attention_layers = []
+        for i in range(self.n_layers):
+            attention_layers.append(self.single_layer(query, key, value))
         concatenated = torch.concat(attention_layers)
-        return nn.Linear(concatenated, self.output_size)
+        return self.output_layer(concatenated)
 
 
 class FeedForwardLayer(nn.Module):
-    def __init__(self, input):
+    def __init__(self, hidden_dim=64, output_size=512):
         super(FeedForwardLayer, self).__init__()
-        self.input = input
+        self.hidden_dim = hidden_dim
+        self.output_size=output_size
+        self.input_layer = nn.Linear(hidden_dim)
+        self.output_layer = nn.Linear(output_size)
 
-    def forward(self):
-        layer = nn.Linear(input)
+    def forward(self, input):
+        layer = self.input_layer(input)
         activate = nn.ReLU(layer)
-        return nn.Linear(activate)
+        return self.output_layer(activate)
 
 
 class Transformer(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
         super(Transformer, self).__init__()
-        self.hidden_dim = 512
+        self.dk = hidden_dim
+        self.d_model = model_size
+        self.hidden_dim = hidden_dim
+        self.heads = heads
         self.n_encoder_layers = 6
         self.n_decoder_layers = 6
+        self.output_size = self.n_layers * self.d_model * self.n_decoder_layers
 
-    def EncoderLayer(self, input_embedding):
-        query, key, value = input_embedding
-        input_layer = MultiHeadAttention(query, key, value).forward()
-        output_layer = FeedForwardLayer(nn.LayerNorm(input_layer + input_embedding)).forward()
-        return nn.LayerNorm(input_layer + output_layer)
+        self.encoders = [Encoder(self.hidden_dim,self.d_model,self.heads) for i in range(self.n_encoder_layers)]
+        self.decoders = [Decoder(self.hidden_dim,self.d_model,self.heads) for i in range(self.n_decoder_layers)]
+        self.output_layer = nn.Linear(self.output_size)
 
-    def DecoderLayer(self, output_embedding, transformed_input):
-        query, key, value = output_embedding
-        layer = MultiHeadAttention(query, key, value).forward()
-        residual_layer = MultiHeadAttention(transformed_input, transformed_input, nn.LayerNorm(layer + output_embedding)).forward()
-        feed_forward_input = nn.LayerNorm(residual_layer + output_embedding)
-        feed_forward = FeedForwardLayer(feed_forward_input)
-        return nn.Softmax(nn.Linear(nn.LayerNorm(feed_forward_input + feed_forward), self.hidden_dim))
+    def forward(self, inputs, outputs):
+        outputs = []
+        for i in range(self.n_encoder_layers):
+            residual = self.encoders[i].forward(inputs)
+            outputs.append(self.decoders[i].forward(inputs, residual))
+        return nn.Softmax(self.output_layer(outputs))
 
 
 class Encoder(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
         super(Encoder, self).__init__()
-        self.hidden_dim = 512
-        self.n_encoder_layers = 6
-
-        self.MHALayer = MultiHeadAttention(query, key, value)
-        output_layer = FeedForwardLayer(nn.LayerNorm(input_layer + input_embedding)).forward()
+        self.dk = hidden_dim
+        self.d_model = model_size
+        self.hidden_dim = hidden_dim
+        self.heads = heads
+        self.MHALayer = MultiHeadAttention(self.dk, self.d_model,self.heads)
+        self.FeedForward = FeedForwardLayer(self.hidden_dim,output_size=self.d_model)
 
     def prepareInputEmbedding(self, inputs):
-        evens_inds = np.where(np.linspace(0, inputs.size, inputs.size,dtype=int)%2==0)[0]
-        evens = inputs[~evens_inds] = np.nan
-        odds = inputs[evens_inds] = np.nan
-        input_embedding = (torch.sqrt(self.hidden_dim) * inputs) + np.nan_to_num(PEsin(evens)) + np.nan_to_num(PEcos(odds))
+        evens_inds = torch.where(torch.linspace(0, inputs.size, inputs.size,dtype=int)%2==0)[0]
+        evens = inputs[~evens_inds] = torch.nan
+        odds = inputs[evens_inds] = torch.nan
+        input_embedding = (torch.sqrt(self.hidden_dim) * inputs) + \
+            torch.nan_to_num(PEsin(evens)) + torch.nan_to_num(PEcos(odds))
         return input_embedding
 
     def forward(self, inputs):
         input_embedding = self.prepareInputEmbedding(inputs)
         query, key, value = input_embedding
+        mha_output = self.MHALayer.forward(query, key, value)
+        intermediate = nn.LayerNorm(input_embedding + mha_output)
+        output_layer = self.FeedForward.forward(intermediate)
+        return nn.LayerNorm(intermediate + output_layer)
 
-        return nn.LayerNorm(input_layer + output_layer)
 
 class Decoder(nn.Module):
-    def __init__(self):
+    def __init__(self, hidden_dim = 64, model_size=512, heads=8):
         super(Decoder, self).__init__()
-        self.hidden_dim = 512
-        self.sqrt_dmodel = 8
-        self.n_decoder_layers = 6
+        self.dk = hidden_dim
+        self.d_model = model_size
+        self.hidden_dim = hidden_dim
+        self.heads = heads
+        self.MHALayer = MultiHeadAttention(self.dk, self.d_model,self.heads)
+        self.ResidualLayer = MultiHeadAttention(self.dk, self.d_model,self.heads)
+        self.FeedForward = FeedForwardLayer(self.hidden_dim,output_size=self.d_model)
 
     def prepareInputEmbedding(self, inputs):
-        evens_inds = np.where(np.linspace(0, inputs.size, inputs.size,dtype=int)%2==0)[0]
-        evens = inputs[~evens_inds] = np.nan
-        odds = inputs[evens_inds] = np.nan
-        input_embedding = (torch.sqrt(self.hidden_dim) * inputs) + np.nan_to_num(PEsin(evens)) + np.nan_to_num(PEcos(odds))
+        evens_inds = torch.where(torch.linspace(0, inputs.size, inputs.size,dtype=int)%2==0)[0]
+        evens = inputs[~evens_inds] = torch.nan
+        odds = inputs[evens_inds] = torch.nan
+        input_embedding = (torch.sqrt(self.hidden_dim) * inputs) +\
+            torch.nan_to_num(PEsin(evens)) + torch.nan_to_num(PEcos(odds))
         return input_embedding
 
-    def forward(self,inputs, transformed_input):
+    def forward(self, inputs, transformed_input):
         output_embedding = self.prepareInputEmbedding(inputs)
         query, key, value = output_embedding
-
-        layer = MultiHeadAttention(query, key, value).forward()
+        layer = self.MHALayer.forward(query, key, value)
         redidual_input = nn.LayerNorm(layer + output_embedding)
-        residual_layer = MultiHeadAttention(self.transformed_input, self.transformed_input, redidual_input).forward()
+        residual_layer = self.ResidualLayer.forward(transformed_input, transformed_input, redidual_input)
         feed_forward_input = nn.LayerNorm(residual_layer + redidual_input)
-        feed_forward = FeedForwardLayer(feed_forward_input)
-        return nn.Softmax(nn.Linear(nn.LayerNorm(feed_forward_input + feed_forward), self.hidden_dim))
+        feed_forward = self.FeedForward.forward(feed_forward_input)
+        return nn.LayerNorm(feed_forward_input + feed_forward)
 
 
-def PEsin(x): #2i
-    d_model = 512 # read in?
-    i = np.where(x != np.nan)[0]
+def PEsin(x, d_model=512): #2i
+     # read in?
+    i = torch.where(x != torch.nan)[0]
     return torch.sin(x/torch.pow(10000,2*i/d_model))
 
 
-def PEcos(x): # 2i+1
-    d_model = 512
-    i = np.where(x != np.nan)[0]
+def PEcos(x,d_model=512): # 2i+1
+    i = torch.where(x != torch.nan)[0]
     return torch.cos(x/torch.pow(10000,2*i/d_model))
